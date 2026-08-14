@@ -1,3 +1,4 @@
+import { bolt11NetworkForChainIds } from '@/lib/bolt11-network'
 import { cachedFetcher } from '@/lib/fetch'
 import { toPositiveNumber } from '@/lib/format'
 import { authenticatedLndGrpc } from '@/lib/lnd'
@@ -156,6 +157,28 @@ export const getBlockHeight = cachedFetcher(async function fetchBlockHeight ({ l
   cacheExpiry: 60 * 1000, // 1 minute
   forceRefreshThreshold: 5 * 60 * 1000, // 5 minutes
   keyGenerator: () => 'getHeight'
+})
+
+// Which chain are we actually on? We ask the node instead of deriving it from
+// NODE_ENV so that running production mode against regtest -- which we do --
+// still reports the truth. A node cannot change networks without a restart, so
+// like our pubkey this never expires.
+export const getOurNetwork = cachedFetcher(async function fetchOurNetwork ({ lnd, ...args }) {
+  try {
+    const { chains } = await getWalletInfo({ lnd, ...args })
+    const network = bolt11NetworkForChainIds(chains)
+    if (!network) {
+      throw new Error(`unrecognized chain: ${chains?.join(', ') || 'none'}`)
+    }
+    return network
+  } catch (err) {
+    throw new Error(`Unable to fetch network: ${err.message}`)
+  }
+}, {
+  maxSize: 1,
+  cacheExpiry: 0, // never expire
+  forceRefreshThreshold: 0, // never force refresh
+  keyGenerator: () => 'getOurNetwork'
 })
 
 export const getOurPubkey = cachedFetcher(async function fetchOurPubkey ({ lnd, ...args }) {

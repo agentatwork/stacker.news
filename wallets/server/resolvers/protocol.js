@@ -1,3 +1,4 @@
+import lnd, { getOurNetwork } from '@/api/lnd'
 import { GqlAuthenticationError, GqlInputError } from '@/lib/error'
 import { utf8ByteLength } from '@/lib/validate'
 import { mapWalletResolveTypes, parseWalletId } from '@/wallets/server/resolvers/util'
@@ -69,11 +70,37 @@ export async function testWalletRecvProtocol (parent, { config: wrapper }, { me 
   } catch {
     throw new GqlInputError('wallet returned invalid invoice')
   }
-  if (process.env.NODE_ENV === 'production' && parsed.network !== 'bitcoin') {
-    throw new GqlInputError('wallet returned invoice on wrong network')
-  }
+  await assertOurNetwork(parsed.network)
 
   return true
+}
+
+// An attached wallet has to be on the same chain we are. If it isn't, nothing
+// complains at configure time and the mismatch only surfaces later as an opaque
+// decode failure when we try to pay it.
+//
+// We compare against the network our own node reports rather than deriving it
+// from NODE_ENV, so a regtest SN rejects a mainnet wallet in development, and
+// running production mode locally against regtest still works. See #1028.
+//
+// Note this compares the *decoded* network and never the bolt11 prefix. The
+// prefixes overlap -- `lnbc` is a prefix of `lnbcrt`, `lntb` of `lntbs` -- so a
+// regtest invoice sails through a naive `startsWith('lnbc')` check.
+async function assertOurNetwork (theirs) {
+  let ours
+  try {
+    ours = await getOurNetwork({ lnd })
+  } catch (err) {
+    // If we can't reach our own node -- LND maintenance, most likely -- let the
+    // wallet through rather than blocking configuration on an unrelated outage.
+    // The payment path still refuses to decode a foreign-network invoice.
+    console.warn(`skipping wallet network check: ${err.message}`)
+    return
+  }
+
+  if (theirs !== ours) {
+    throw new GqlInputError(`wallet returned invoice on wrong network: expected ${ours}, got ${theirs}`)
+  }
 }
 
 // Atomic configure-save: validate every upsert, then apply upserts + removes
